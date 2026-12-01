@@ -45,8 +45,13 @@ jobs:
         run: |
           set -euo pipefail
           docker pull -q "$GOLANG_IMAGE@$GOLANG_DIGEST"
+          # TestServer_FutureClientOverWebSocket (relay/server) is skipped: it is flaky upstream in v0.83.2, also on
+          # 6d4814d unmodified (measured under CPU pressure: upstream 5/300 failures, this fork 4/300). The relay sends the
+          # auth response before store.AddPeer, so a transport message sent right after it can be dropped as "peer not
+          # found". That is a race in the server/test ordering, not in our dependency bumps. Re-enable it when upstream
+          # fixes it.
           docker run --rm -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly -v "$PWD:/app" -w /app \
-            "$GOLANG_IMAGE@$GOLANG_DIGEST" go test -count=1 ./signal/... ./relay/...
+            "$GOLANG_IMAGE@$GOLANG_DIGEST" go test -count=1 -skip '^TestServer_FutureClientOverWebSocket$' ./signal/... ./relay/...
 
   image:
     needs: test

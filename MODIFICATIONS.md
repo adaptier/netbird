@@ -22,6 +22,7 @@ Base: upstream tag `v0.83.2` (commit `6d4814d22726c16961be79409dfbf6a2b2f7537b`)
 | `MODIFICATIONS.md` | This file (new). |
 | `.github/dependabot.yml` | Removed: this fork takes dependency updates only by a deliberate, reviewed rebuild, never by bot pull requests. |
 | `.github/workflows/` | Upstream's workflows removed on this branch; one workflow `build.yml` added that builds and publishes the image. |
+| `.github/workflows/build.yml` (2026-12-01, follow-up) | The unit-test step skips `TestServer_FutureClientOverWebSocket` (`relay/server`): flaky upstream in v0.83.2, also on `6d4814d` unmodified (upstream 5/300, this fork 4/300 failures under CPU pressure). The relay sends the auth response before `store.AddPeer`, so a message sent right after it can be dropped as "peer not found" — a race in the server/test ordering, not in the dependency bumps. To be re-enabled when upstream fixes it. |
 
 ### Dependency bumps
 
