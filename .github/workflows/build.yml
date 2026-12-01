@@ -1,0 +1,119 @@
+# Build of the combined server image ghcr.io/adaptier/netbird-server:<version> from combined/Dockerfile.multistage.
+# The only workflow of this fork (upstream's workflows are removed on this branch, see MODIFICATIONS.md).
+#
+# - A tag v<x.y.z>-adaptier.<n> builds and pushes :<x.y.z>-adaptier.<n>. workflow_dispatch builds and tests the
+#   chosen ref; it pushes only when that ref is such a tag.
+# - Base images are pinned by digest (named build contexts override the Dockerfile's FROM names) and pulled fresh.
+#   A Dockerfile whose FROM lines differ from the pinned names fails the build, so nothing runs unpinned.
+# - The version string is set exactly (NETBIRD_VERSION), never from `git describe`.
+# - Signal and relay unit tests run before the image is built.
+# - The push carries an SBOM (BuildKit syft scanner, pinned) and max-mode provenance. The manifest-list digest is
+#   read from the push itself and printed as `image netbird-server:<version> = manifest list sha256:…`.
+# - Only GITHUB_TOKEN is used (packages: write in the image job only). No other secret.
+name: build
+
+on:
+  push:
+    tags: ["v*-adaptier.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOLANG_IMAGE: golang:1.26.10-bookworm
+  GOLANG_DIGEST: sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473
+  UBUNTU_IMAGE: ubuntu:24.04
+  UBUNTU_DIGEST: sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.0@sha256:aa632b921ef07411d2cb77292cd34213d4f7b384001d6fceef1e1f25bf9752bb
+  SBOM_SCANNER: docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
+  IMAGE: ghcr.io/adaptier/netbird-server
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - name: signal and relay unit tests (in the pinned Go image)
+        run: |
+          set -euo pipefail
+          docker pull -q "$GOLANG_IMAGE@$GOLANG_DIGEST"
+          docker run --rm -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly -v "$PWD:/app" -w /app \
+            "$GOLANG_IMAGE@$GOLANG_DIGEST" go test -count=1 ./signal/... ./relay/...
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - name: version from the ref
+        id: v
+        env: { REF_TYPE: "${{ github.ref_type }}", REF_NAME: "${{ github.ref_name }}" }
+        run: |
+          set -euo pipefail
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+-adaptier\.[0-9]+)$ ]]; then
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"; echo "push=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$REF_TYPE" == tag ]]; then
+            echo "::error::tag $REF_NAME is not v<x.y.z>-adaptier.<n>"; exit 1
+          else
+            echo "version=0.0.0-adaptier.0-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"; echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: the Dockerfile uses exactly the pinned base names
+        run: |
+          set -euo pipefail
+          got="$(grep -E '^FROM ' combined/Dockerfile.multistage | awk '{print $2}' | tr '\n' ' ')"
+          [[ "$got" == "$GOLANG_IMAGE $UBUNTU_IMAGE " ]] || { echo "::error::FROM lines are '$got', pinned are '$GOLANG_IMAGE $UBUNTU_IMAGE'"; exit 1; }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: steps.v.outputs.push == 'true'
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: build (and push on a release tag)
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          PUSH: ${{ steps.v.outputs.push }}
+        run: |
+          set -euo pipefail
+          out=(--load); [[ "$PUSH" == true ]] && out=(--push)
+          docker buildx build --pull \
+            --build-context "$GOLANG_IMAGE=docker-image://$GOLANG_IMAGE@$GOLANG_DIGEST" \
+            --build-context "$UBUNTU_IMAGE=docker-image://$UBUNTU_IMAGE@$UBUNTU_DIGEST" \
+            --build-arg NETBIRD_VERSION="$VERSION" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.licenses="BSD-3-Clause AND AGPL-3.0-only" \
+            --sbom="generator=$SBOM_SCANNER" --provenance=mode=max \
+            --metadata-file "$RUNNER_TEMP/meta.json" \
+            -f combined/Dockerfile.multistage -t "$IMAGE:$VERSION" "${out[@]}" . 2>&1 | tee "$RUNNER_TEMP/build.log"
+          if [[ "$PUSH" != true ]]; then echo "dispatch build of $(git rev-parse HEAD): built, not pushed"; exit 0; fi
+          d="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/meta.json")"
+          [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::cannot read the pushed digest of $IMAGE:$VERSION"; exit 1; }
+          echo "image netbird-server:$VERSION = manifest list $d"
+          echo "### $IMAGE:$VERSION"$'\n\n'"manifest list \`$d\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: the pushed image reports the version and carries SBOM + provenance
+        if: steps.v.outputs.push == 'true'
+        env: { VERSION: "${{ steps.v.outputs.version }}" }
+        run: |
+          set -euo pipefail
+          d="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/meta.json")"
+          docker buildx imagetools inspect "$IMAGE@$d" --format '{{json .SBOM}}' | jq -e 'length > 0' >/dev/null \
+            || { echo "::error::no SBOM attestation on $IMAGE@$d"; exit 1; }
+          docker buildx imagetools inspect "$IMAGE@$d" --format '{{json .Provenance}}' | jq -e 'length > 0' >/dev/null \
+            || { echo "::error::no provenance attestation on $IMAGE@$d"; exit 1; }
+          docker pull -q "$IMAGE@$d" >/dev/null
+          # the combined binary has no --version flag: the -X value is a plain string in the binary
+          docker run --rm --entrypoint /bin/sh -e V="$VERSION" "$IMAGE@$d" -c \
+            'grep -aqF -- "$V" /go/bin/netbird-server && ! grep -aqF -- "$V-dirty" /go/bin/netbird-server' \
+            || { echo "::error::the binary in $IMAGE@$d does not carry version $VERSION"; exit 1; }
+          echo "netbird-server binary carries version $VERSION"

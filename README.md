@@ -1,3 +1,11 @@
+> **Unofficial fork, not affiliated with or endorsed by NetBird GmbH.**
+>
+> This repository is a fork of [netbirdio/netbird](https://github.com/netbirdio/netbird) kept by AdapTier. It carries
+> upstream release v0.83.2 with security-related dependency updates only, built as the container image
+> `ghcr.io/adaptier/netbird-server`. What was changed, and when, is listed in [MODIFICATIONS.md](MODIFICATIONS.md).
+> The upstream licences (BSD-3-Clause, and AGPL-3.0 for management/, signal/, relay/ and combined/) apply unchanged;
+> see [LICENSE](LICENSE) and [LICENSES/](LICENSES/). Please report upstream bugs to the upstream project, not here.
+
 
 <div align="center">
   <p align="center">
