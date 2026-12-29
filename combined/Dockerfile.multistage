@@ -1,7 +1,8 @@
 # Modified by AdapTier on 2026-12-01: optional build argument NETBIRD_VERSION sets the version string
 # (empty = upstream's `git describe`, unchanged), and the runtime stage's `apt update` fails on any fetch error
 # instead of continuing on stale or empty package lists; see MODIFICATIONS.md.
-FROM golang:1.26.10-bookworm AS builder
+# Modified by AdapTier on 2026-12-29: Go 1.26.12, and the runtime stage takes the base image's pending Ubuntu updates.
+FROM golang:1.26.12-bookworm AS builder
 ARG NETBIRD_VERSION=
 WORKDIR /app
 
@@ -27,7 +28,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o netbird-server ./combined
 
 FROM ubuntu:24.04
-RUN apt -o APT::Update::Error-Mode=any update && apt install -y ca-certificates && rm -fr /var/cache/apt
+RUN apt -o APT::Update::Error-Mode=any update && apt upgrade -y && apt install -y ca-certificates && rm -fr /var/cache/apt
 ENTRYPOINT [ "/go/bin/netbird-server" ]
 CMD ["--config", "/etc/netbird/config.yaml"]
 COPY --from=builder /app/netbird-server /go/bin/netbird-server
